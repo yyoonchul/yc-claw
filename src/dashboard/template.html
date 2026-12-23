@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>yc-claw 파이프라인</title>
+<style>
+/* 2026-12-23 사용자 요청으로 DESIGN.md의 색·발광·움직임 규칙에서 벗어난 HUD 화면이다. 서체는 DESIGN.md를 따른다.
+   어두운 바탕에 묻히지 않도록 선과 테두리는 대비 3 이상, 글자는 4.5 이상으로 둔다.
+   다른 것을 골라 흐려진 요소도 대비 3 아래로는 내리지 않는다. */
+:root{
+  --bg:#05090c;--panel:rgba(8,15,20,.94);
+  --grid:rgba(126,206,232,.13);--hair:rgba(126,206,232,.28);--soft:#4a7d8e;--wire:#7ab9cf;--glow:#7fdcff;--hot:#e8faff;
+  --text:#dcecf2;--dim:#a9c1cb;--faint:#8aa5b0;
+  --font-sans:Pretendard,-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',sans-serif;
+  --font-mono:'IBM Plex Mono',ui-monospace,'SF Mono',Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;overflow:hidden;background:var(--bg);color:var(--text);font:400 14px/1.6 var(--font-sans);word-break:keep-all}
+h1,h2,h3,p{margin:0}
+h1{font-size:16px;font-weight:600;line-height:1.3}
+code{font-family:var(--font-mono);font-size:12px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:1px solid var(--glow);outline-offset:4px}
+
+/* 그래프 */
+#canvas{position:fixed;inset:0;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#canvas.panning{cursor:grabbing}
+#grid{position:absolute;inset:0;width:100%;height:100%}
+#grid path{stroke:var(--grid);fill:none}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+#edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible}
+
+.node{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:50%;background:var(--bg);text-align:center;cursor:pointer;transition:opacity .2s}
+.node svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.node .name{position:relative;max-width:84px;font-size:16px;font-weight:600;line-height:1.25;color:var(--text);transition:color .2s}
+.node .kind{position:relative;margin-top:2px;font-size:12px;line-height:1.3;color:var(--dim)}
+.node[data-kind=AGENT]{background-image:radial-gradient(circle,rgba(127,220,255,.17),rgba(127,220,255,.03) 62%,transparent 72%)}
+.node[data-kind=AGENT] .name{font-size:18px;color:var(--hot)}
+.node circle,.node path{fill:none;stroke:var(--wire);stroke-width:1.5;transition:stroke .2s}
+.node .soft{stroke:var(--soft)}
+.node .live{stroke:var(--glow);stroke-width:2.5}
+.node .ticks{stroke:var(--soft);stroke-width:5;stroke-dasharray:1 5}
+.node .spin{animation:spin 14s linear infinite}
+.node .spin.slow{animation-duration:48s}
+.node .spin.back{animation-direction:reverse;animation-duration:26s}
+.node[data-kind=AGENT] .live{filter:drop-shadow(0 0 5px var(--glow))}
+@keyframes spin{to{transform:rotate(360deg)}}
+.node:hover .name,.node.on .name{color:var(--hot)}
+.node:hover circle:not(.soft):not(.ticks),.node.on circle:not(.soft):not(.ticks){stroke:var(--glow)}
+.node:focus-visible{outline-offset:8px}
+/* 고른 노드에는 조준 표시가 바깥에서 좁혀 들어와 고정된다 */
+.node .lock{stroke:var(--hot);stroke-width:2;opacity:0;transform:scale(1.22);transition:transform .22s ease-out,opacity .22s}
+.node.on .lock{opacity:1;transform:none}
+.off{opacity:.55}
+
+.edge{cursor:pointer;transition:opacity .2s}
+.edge path{fill:none}
+.edge .hit{stroke:transparent;stroke-width:18;pointer-events:stroke}
+.edge .line,#legend line{stroke:var(--wire);stroke-width:1.5}
+.edge .line{marker-end:url(#arrow);transition:stroke .2s}
+.edge[data-kind=FLOW] .line,#legend [data-kind=FLOW] line{stroke-width:2.5}
+.edge[data-kind=WAKE] .line,#legend [data-kind=WAKE] line{stroke-dasharray:7 5}
+.edge .pulse{stroke:var(--hot);stroke-width:3;stroke-dasharray:.16 2;stroke-dashoffset:.17;pointer-events:none;filter:drop-shadow(0 0 4px var(--glow))}
+.edge:hover .line,.edge.on .line{stroke:var(--glow);marker-end:url(#arrow-on)}
+.edge text{font-size:14px;font-weight:500;fill:var(--dim);paint-order:stroke;stroke:var(--bg);stroke-width:4;stroke-linejoin:round;transition:fill .2s,opacity .2s}
+.edge .type{font-family:var(--font-mono);font-size:12px;opacity:0}
+.edge:hover text,.edge.on text{fill:var(--hot)}
+.edge:hover .type,.edge.on .type{fill:var(--glow);opacity:1}
+
+/* 화면 가장자리 */
+.hud{position:fixed;color:var(--dim);font-size:13px}
+#head{left:24px;top:20px;pointer-events:none}
+#head h1{color:var(--text)}
+#head code{font-size:12px;color:var(--faint)}
+#foot{left:24px;bottom:18px;display:flex;flex-wrap:wrap;gap:8px 32px;align-items:center}
+#foot>div{display:flex;gap:16px;align-items:center}
+#foot button:hover,#toggle:hover{color:var(--hot)}
+#zoom{min-width:36px;text-align:center;font-family:var(--font-mono);font-size:12px}
+#zoom-in,#zoom-out{width:20px;text-align:center;font-size:15px}
+#legend span{display:inline-flex;align-items:center;gap:8px}
+#toggle{right:24px;top:18px;z-index:2;padding:4px 0;font-size:13px}
+kbd{margin-left:8px;padding:1px 5px;border:1px solid var(--hair);border-radius:2px;font-family:var(--font-mono);font-size:11px;color:var(--faint)}
+
+/* 상세 패널 */
+#panel{position:fixed;z-index:1;right:0;top:0;bottom:0;width:min(352px,100vw);padding:64px 24px 32px;overflow:auto;background:var(--panel);border-left:1px solid var(--hair);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);transform:translateX(100%);visibility:hidden;transition:transform .26s ease-out,visibility 0s .26s;scrollbar-width:thin;scrollbar-color:var(--soft) transparent}
+#panel.open{transform:none;visibility:visible;transition:transform .26s ease-out}
+#panel h2{font-size:22px;font-weight:600;line-height:1.3;color:var(--hot)}
+#panel h3{margin:28px 0 4px;font-size:12px;font-weight:600;color:var(--dim)}
+#panel .kicker{font-size:13px;color:var(--glow)}
+#panel .lead{margin-top:8px}
+#panel .back{margin-bottom:20px;font-size:13px;color:var(--dim)}
+#panel .back:hover{color:var(--hot)}
+.row{display:block;width:100%;padding:9px 0;border-top:1px solid var(--hair);font-size:14px}
+.row:last-child{border-bottom:1px solid var(--hair)}
+.row .main{display:flex;justify-content:space-between;gap:16px;align-items:baseline;color:var(--text)}
+.row .main>:last-child{flex:none;font-size:13px;color:var(--dim)}
+.row code{color:var(--glow)}
+.row .sub{display:block;font-size:13px;color:var(--dim)}
+.row .sub code{color:var(--dim);overflow-wrap:anywhere}
+button.row:hover .main,button.row:hover .main>:last-child{color:var(--hot)}
+
+@media(max-width:900px){#head,#foot{left:16px}#toggle{right:16px}#legend{gap:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main id="canvas" aria-label="파이프라인 그래프">
+  <svg id="grid" aria-hidden="true">
+    <defs><pattern id="cells" width="120" height="120" patternUnits="userSpaceOnUse"><path d="M60 57V63M57 60H63"/></pattern></defs>
+    <rect width="100%" height="100%" fill="url(#cells)"/>
+  </svg>
+  <div id="world">
+    <svg id="edges">
+      <defs>
+        <marker id="arrow" viewBox="0 0 8 8" refX="5.5" refY="4" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .5L8 4L0 7.5Z" style="fill:var(--wire)"/></marker>
+        <marker id="arrow-on" viewBox="0 0 8 8" refX="5.5" refY="4" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .5L8 4L0 7.5Z" style="fill:var(--glow)"/></marker>
+      </defs>
+    </svg>
+  </div>
+</main>
+
+<header id="head" class="hud"><h1 id="title"></h1><code>src/pipeline/graph.py</code></header>
+<button id="toggle" class="hud" aria-controls="panel"></button>
+<aside id="panel" aria-label="상세"></aside>
+<footer id="foot" class="hud">
+  <div>
+    <button id="zoom-out" aria-label="축소">−</button><span id="zoom"></span><button id="zoom-in" aria-label="확대">+</button>
+    <button id="fit">전체 보기</button><button id="reset">배치 초기화</button>
+  </div>
+  <div id="legend"></div>
+</footer>
+
+<script type="application/json" id="graph">__GRAPH__</script>
+<script>
+const graph = JSON.parse(document.getElementById('graph').textContent);
+const nodes = new Map(graph.nodes.map(n => [n.id, n]));
+const edges = new Map(graph.edges.map(e => [e.id, e]));
+const messages = new Map(graph.messages.map(m => [m.name, m]));
+const $ = id => document.getElementById(id);
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+const SVG_TAGS = new Set(['g', 'path', 'text', 'svg', 'line', 'circle']);
+function h(tag, props = {}, ...children) {
+  const el = SVG_TAGS.has(tag) ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value);
+  }
+  el.append(...children.flat().filter(c => c != null));
+  return el;
+}
+
+/* ---------- 배치: 좌표를 적어 두지 않고 그래프 구조에서 계산한다 ---------- */
+const COL_GAP = 84, ROW_GAP = 92, STUB = 26, SLOT = 28;
+const radius = node => node.kind === 'AGENT' ? 78 : 52;
+
+// 본 흐름은 가운데 줄에 순서대로, 관문은 그 위에, 나머지는 아래에 놓는다. 실행 중에 오가는 상대가 있으면 그 열을 따른다.
+const cells = (() => {
+  const flow = graph.edges.filter(e => e.kind === 'FLOW');
+  const cells = new Map();
+  const rank = id => Math.max(0, ...flow.filter(e => e.target === id).map(e => rank(e.source) + 1));
+  for (const { source, target } of flow) for (const id of [source, target]) cells.set(id, { col: rank(id), lane: 0 });
+  for (const node of graph.nodes) {
+    if (cells.has(node.id)) continue;
+    const linked = graph.edges.filter(e => e.source === node.id || e.target === node.id);
+    const inRun = linked.filter(e => e.kind === 'IN_RUN');
+    const cols = (inRun.length ? inRun : linked)
+      .map(e => cells.get(e.source === node.id ? e.target : e.source)?.col)
+      .filter(col => col != null);
+    const col = cols.length ? Math.min(...cols) : 0;
+    const step = node.kind === 'GATE' ? -1 : 1;
+    let lane = step;
+    while ([...cells.values()].some(c => c.col === col && c.lane === lane)) lane += step;
+    cells.set(node.id, { col, lane });
+  }
+  return cells;
+})();
+
+// 에지가 고리의 어느 쪽에 붙는지. 본 흐름은 좌우, 나머지는 상하.
+function sides(edge) {
+  if (edge.kind === 'FLOW') return ['right', 'left'];
+  const from = cells.get(edge.source).lane, to = cells.get(edge.target).lane;
+  if (from === to) return ['top', 'top'];
+  return from < to ? ['bottom', 'top'] : ['top', 'bottom'];
+}
+
+// 같은 쪽에 붙은 에지를 벌려 놓는다. 같은 열로 가는 에지는 가운데 두어 직선이 되게 한다.
+const ports = (() => {
+  const groups = new Map();
+  for (const edge of graph.edges) {
+    const [out, into] = sides(edge);
+    for (const [end, id, other, side] of [['source', edge.source, edge.target, out], ['target', edge.target, edge.source, into]]) {
+      const key = `${id}/${side}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ key: `${edge.id}/${end}`, side, toward: Math.sign(cells.get(other).col - cells.get(id).col) });
+    }
+  }
+  const ports = new Map();
+  for (const group of groups.values()) {
+    for (const p of group) p.crowd = group.length;
+    const horizontal = ['left', 'right'].includes(group[0].side);
+    const middle = horizontal ? group : group.filter(p => p.toward === 0);
+    const reach = Math.max(0, (middle.length - 1) / 2) * SLOT;
+    middle.forEach((p, i) => ports.set(p.key, { ...p, offset: i * SLOT - reach }));
+    if (horizontal) continue;
+    for (const direction of [-1, 1]) {
+      group.filter(p => p.toward === direction).forEach((p, i) =>
+        ports.set(p.key, { ...p, offset: direction * (reach + SLOT * (i + (middle.length ? 1 : 0))) }));
+    }
+  }
+  return ports;
+})();
+
+/* ---------- 그리기 ---------- */
+const arc = (r, from, to) => {
+  const at = deg => `${r * Math.cos(deg * Math.PI / 180)} ${r * Math.sin(deg * Math.PI / 180)}`;
+  return `M${at(from)}A${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${at(to)}`;
+};
+// 고리 모양이 노드의 종류를 말한다. 스스로 움직이는 노드만 돈다.
+const RINGS = {
+  OUTSIDE: r => [h('circle', { r, 'stroke-dasharray': '4 5' })],
+  STORE: r => [h('circle', { r }), h('circle', { r: r - 5, class: 'soft' })],
+  SERVICE: r => [h('circle', { r, class: 'soft' }), h('path', { d: arc(r, -90, -10), class: 'live spin' })],
+  GATE: r => [h('circle', { r, class: 'soft' }), h('path', { d: arc(r, -52, 52), class: 'live' }), h('path', { d: arc(r, 128, 232), class: 'live' })],
+  AGENT: r => [h('circle', { r }), h('circle', { r: r - 9, class: 'ticks spin slow' }), h('circle', { r: r - 17, class: 'soft' }),
+    ...[0, 120, 240].map(deg => h('path', { d: arc(r, deg, deg + 46), class: 'live spin back' }))],
+};
+
+const discs = new Map(), wires = new Map(), box = new Map();
+for (const node of graph.nodes) {
+  const r = radius(node), lock = r + 9;
+  const disc = h('div', { class: 'node', 'data-kind': node.kind, tabindex: 0, role: 'button', 'aria-label': `${node.name}, ${node.kindLabel}`, style: `width:${r * 2}px;height:${r * 2}px` },
+    h('svg', { viewBox: `${-r} ${-r} ${r * 2} ${r * 2}`, 'aria-hidden': true }, RINGS[node.kind](r),
+      h('path', { class: 'lock', d: [45, 135, 225, 315].map(deg => arc(lock, deg - 12, deg + 12)).join('') })),
+    h('span', { class: 'name' }, node.name), h('span', { class: 'kind' }, node.kindLabel));
+  discs.set(node.id, disc);
+  $('world').append(disc);
+}
+for (const edge of graph.edges) {
+  const wire = h('g', { class: 'edge', 'data-kind': edge.kind, onclick: () => pick('edge', edge.id) },
+    h('path', { class: 'hit' }), h('path', { class: 'line' }), h('path', { class: 'pulse', pathLength: 1 }),
+    h('text', { class: 'label' }, edge.label), h('text', { class: 'type' }, edge.message));
+  wires.set(edge.id, wire);
+  $('edges').append(wire);
+}
+
+function placeNodes() {
+  const widths = new Map(), heights = new Map();
+  for (const [id, { col, lane }] of cells) {
+    const size = radius(nodes.get(id)) * 2;
+    widths.set(col, Math.max(widths.get(col) ?? 0, size));
+    heights.set(lane, Math.max(heights.get(lane) ?? 0, size));
+  }
+  const centers = (sizes, gap) => {
+    const result = new Map();
+    let at = 0;
+    for (const key of [...sizes.keys()].sort((a, b) => a - b)) {
+      result.set(key, at + sizes.get(key) / 2);
+      at += sizes.get(key) + gap;
+    }
+    return result;
+  };
+  const x = centers(widths, COL_GAP), y = centers(heights, ROW_GAP);
+  for (const [id, { col, lane }] of cells) box.set(id, { x: x.get(col), y: y.get(lane), r: radius(nodes.get(id)) });
+}
+
+function anchor(edge, end) {
+  const { side, offset, crowd } = ports.get(`${edge.id}/${end}`), { x, y, r } = box.get(edge[end]);
+  const depth = Math.sqrt(r * r - offset * offset);
+  return { crowd, ...{
+    left: { x: x - depth, y: y + offset, dx: -1, dy: 0 }, right: { x: x + depth, y: y + offset, dx: 1, dy: 0 },
+    top: { x: x + offset, y: y - depth, dx: 0, dy: -1 }, bottom: { x: x + offset, y: y + depth, dx: 0, dy: 1 },
+  }[side] };
+}
+
+// 겹치거나 한 직선 위에 있는 점을 지워 구간 하나가 직선 하나가 되게 한다.
+function straighten(points) {
+  const kept = [];
+  for (const p of points) {
+    const [a, b] = kept.slice(-2);
+    const last = kept.at(-1);
+    if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.5) continue;
+    if (b && Math.abs((b.x - a.x) * (p.y - b.y) - (b.y - a.y) * (p.x - b.x)) < 0.5) kept.pop();
+    kept.push(p);
+  }
+  return kept;
+}
+
+function route(p, q) {
+  const a = { x: p.x + p.dx * STUB, y: p.y + p.dy * STUB }, b = { x: q.x + q.dx * STUB, y: q.y + q.dy * STUB };
+  const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
+  if (p.dx) {
+    if (a.x <= b.x) return [p, { x: mx, y: p.y }, { x: mx, y: q.y }, q];
+    return [p, a, { x: a.x, y: my }, { x: b.x, y: my }, b, q];
+  }
+  if (p.dy === q.dy) {
+    // 둘 다 위로 나가면 사이에 있는 노드를 모두 넘어간다.
+    const [left, right] = [Math.min(p.x, q.x), Math.max(p.x, q.x)];
+    const tops = [...box.values()].filter(c => c.x - c.r < right && c.x + c.r > left).map(c => c.y - c.r);
+    const y = Math.min(p.y, q.y, ...tops) - STUB * 1.5;
+    return [p, { x: p.x, y }, { x: q.x, y }, q];
+  }
+  if ((b.y - a.y) * p.dy >= 0) {
+    // 에지가 더 많이 붙은 쪽 가까이에서 꺾는다. 그래야 나란한 에지의 이름표를 지나지 않는다.
+    const y = q.crowd > p.crowd ? b.y : a.y;
+    return [p, { x: p.x, y }, { x: q.x, y }, q];
+  }
+  return [p, a, { x: mx, y: a.y }, { x: mx, y: b.y }, b, q];
+}
+
+function pathData(pts) {
+  let d = `M${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [prev, at, next] = [pts[i - 1], pts[i], pts[i + 1]];
+    const toward = to => {
+      const length = Math.hypot(to.x - at.x, to.y - at.y), r = Math.min(14, length / 2);
+      return `${at.x + (to.x - at.x) / length * r} ${at.y + (to.y - at.y) / length * r}`;
+    };
+    d += `L${toward(prev)}Q${at.x} ${at.y} ${toward(next)}`;
+  }
+  return `${d}L${pts.at(-1).x} ${pts.at(-1).y}`;
+}
+
+function drawEdge(edge) {
+  const p = anchor(edge, 'source'), q = anchor(edge, 'target'), wire = wires.get(edge.id);
+  const points = straighten(route(p, { ...q, x: q.x + q.dx * 7, y: q.y + q.dy * 7 }));
+  const d = pathData(points);
+  for (const path of wire.querySelectorAll('path')) path.setAttribute('d', d);
+
+  // 이름표는 가장 긴 구간에 붙인다. 가로 구간은 위아래로, 세로 구간은 바깥쪽 옆에.
+  let best = null;
+  for (let i = 1; i < points.length; i++) {
+    const [s, t] = [points[i - 1], points[i]], length = Math.hypot(t.x - s.x, t.y - s.y);
+    if (!best || length > best.length) best = { s, t, length };
+  }
+  const x = (best.s.x + best.t.x) / 2, y = (best.s.y + best.t.y) / 2;
+  const flat = Math.abs(best.s.y - best.t.y) < Math.abs(best.s.x - best.t.x);
+  const outer = ports.get(`${edge.id}/source`).offset > 0 ? 1 : -1;
+  const place = (selector, dy) => {
+    const text = wire.querySelector(selector);
+    text.setAttribute('x', flat ? x : x + outer * 14);
+    text.setAttribute('y', y + dy);
+    text.setAttribute('text-anchor', flat ? 'middle' : outer > 0 ? 'start' : 'end');
+  };
+  place('.label', flat ? -10 : 1);
+  place('.type', flat ? 19 : 17);
+}
+
+function draw() {
+  for (const [id, b] of box) Object.assign(discs.get(id).style, { left: `${b.x - b.r}px`, top: `${b.y - b.r}px` });
+  graph.edges.forEach(drawEdge);
+}
+
+/* ---------- 빛의 흐름: 데이터가 가는 방향을 보여 준다. 실제 실행 상태가 아니다 ---------- */
+let pulses = [];
+function flowLight(lit) {
+  pulses.forEach(p => p.cancel());
+  pulses = [];
+  if (still.matches) return;
+  const run = (edge, frames, duration) =>
+    pulses.push(wires.get(edge.id).querySelector('.pulse').animate(frames, { duration, iterations: Infinity }));
+  const from = { strokeDashoffset: 0.17 }, to = { strokeDashoffset: -1.01 };
+  if (lit.size) {
+    for (const id of lit) run(edges.get(id), [from, to], 700 + wires.get(id).querySelector('.line').getTotalLength() * 4);
+    return;
+  }
+  // 아무것도 고르지 않았을 때는 빛 하나가 본 흐름을 처음부터 끝까지 지난다.
+  const flow = graph.edges.filter(e => e.kind === 'FLOW'), step = 650, cycle = step * flow.length + 2600;
+  for (const edge of flow) {
+    const start = cells.get(edge.source).col * step;
+    run(edge, [{ ...from, offset: 0 }, { ...from, offset: start / cycle }, { ...to, offset: (start + step) / cycle }, { ...to, offset: 1 }], cycle);
+  }
+}
+
+/* ---------- 시점 ---------- */
+const canvas = $('canvas'), panel = $('panel');
+const view = { x: 0, y: 0, k: 1, touched: false };
+let gliding = 0;
+
+function applyView() {
+  $('world').style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
+  $('cells').setAttribute('patternTransform', `translate(${view.x} ${view.y}) scale(${view.k})`);
+  $('zoom').textContent = `${Math.round(view.k * 100)}%`;
+}
+function setView(next) {
+  cancelAnimationFrame(gliding);
+  Object.assign(view, next);
+  applyView();
+}
+function glide(next) {
+  cancelAnimationFrame(gliding);
+  if (still.matches) return setView(next);
+  const from = { ...view }, began = performance.now();
+  const frame = now => {
+    const t = Math.min(1, Math.max(0, now - began) / 260), ease = 1 - (1 - t) ** 3;
+    for (const key of ['x', 'y', 'k']) view[key] = from[key] + (next[key] - from[key]) * ease;
+    applyView();
+    if (t < 1) gliding = requestAnimationFrame(frame);
+  };
+  gliding = requestAnimationFrame(frame);
+}
+
+// 패널이 가리는 폭. 좁은 화면에서는 패널이 전체를 덮으므로 그래프를 밀지 않는다.
+const covered = () => panel.classList.contains('open') && innerWidth > 900 ? panel.offsetWidth : 0;
+
+function fitted() {
+  const area = $('edges').getBBox(), all = [...box.values()];
+  const left = Math.min(area.x, ...all.map(b => b.x - b.r)), right = Math.max(area.x + area.width, ...all.map(b => b.x + b.r));
+  const top = Math.min(area.y, ...all.map(b => b.y - b.r)), bottom = Math.max(area.y + area.height, ...all.map(b => b.y + b.r));
+  const pad = innerWidth > 900 ? 28 : 20, head = 76, foot = 64;
+  const w = canvas.clientWidth - covered() - pad * 2, height = canvas.clientHeight - head - foot;
+  // 글자를 읽을 수 없을 만큼 줄이지 않는다. 넘치면 왼쪽(입구)부터 보여 준다.
+  const k = Math.min(1.3, Math.max(0.6, Math.min(w / (right - left), height / (bottom - top))));
+  const slack = Math.max(0, w - (right - left) * k) / 2;
+  return { x: pad + slack - left * k, y: head + height / 2 - (top + bottom) / 2 * k, k };
+}
+function fit() { view.touched = false; glide(fitted()); }
+
+function zoomAt(x, y, factor) {
+  const k = Math.min(2.5, Math.max(0.25, view.k * factor)), ratio = k / view.k;
+  setView({ x: x - (x - view.x) * ratio, y: y - (y - view.y) * ratio, k, touched: true });
+}
+const zoomCenter = factor => zoomAt((canvas.clientWidth - covered()) / 2, canvas.clientHeight / 2, factor);
+
+canvas.addEventListener('wheel', event => {
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) zoomAt(event.clientX, event.clientY, Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) * 0.01));
+  else setView({ x: view.x - event.deltaX, y: view.y - event.deltaY, touched: true });
+}, { passive: false });
+
+// 누른 채 움직이면 끌기, 그대로 떼면 클릭으로 본다.
+function dragging(el, { start, move, tap }) {
+  el.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !start(event)) return;
+    const origin = { x: event.clientX, y: event.clientY };
+    let moved = false;
+    el.setPointerCapture(event.pointerId);
+    const onMove = e => {
+      const dx = e.clientX - origin.x, dy = e.clientY - origin.y;
+      moved ||= Math.hypot(dx, dy) > 3;
+      if (moved) move(dx, dy);
+    };
+    const onEnd = e => {
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onEnd);
+      el.removeEventListener('pointercancel', onEnd);
+      canvas.classList.remove('panning');
+      if (!moved && e.type === 'pointerup') tap();
+    };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onEnd);
+    el.addEventListener('pointercancel', onEnd);
+  });
+}
+
+let panFrom;
+dragging(canvas, {
+  start: event => {
+    if (event.target.closest('.node,.edge')) return false;
+    panFrom = { x: view.x, y: view.y };
+    canvas.classList.add('panning');
+    return true;
+  },
+  move: (dx, dy) => setView({ x: panFrom.x + dx, y: panFrom.y + dy, touched: true }),
+  tap: () => select(null),
+});
+for (const [id, disc] of discs) {
+  let from;
+  dragging(disc, {
+    start: () => { from = { ...box.get(id) }; return true; },
+    move: (dx, dy) => { Object.assign(box.get(id), { x: from.x + dx / view.k, y: from.y + dy / view.k }); draw(); },
+    tap: () => pick('node', id),
+  });
+  disc.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    pick('node', id);
+  });
+}
+
+$('zoom-in').onclick = () => zoomCenter(1.2);
+$('zoom-out').onclick = () => zoomCenter(1 / 1.2);
+$('fit').onclick = fit;
+$('reset').onclick = () => { placeNodes(); draw(); fit(); };
+addEventListener('resize', () => { if (!view.touched) setView(fitted()); });
+
+/* ---------- 선택과 상세 패널 ---------- */
+let selected = null;
+
+function select(next) {
+  selected = next;
+  const carries = {
+    node: e => e.source === selected.id || e.target === selected.id,
+    edge: e => e.id === selected.id,
+    message: e => e.message === selected.id,
+  }[selected?.type];
+  const litEdges = new Set(carries ? graph.edges.filter(carries).map(e => e.id) : []);
+  const litNodes = new Set([...litEdges].flatMap(id => [edges.get(id).source, edges.get(id).target]));
+  if (selected?.type === 'node') litNodes.add(selected.id);
+  for (const [id, disc] of discs) {
+    disc.classList.toggle('on', selected?.type === 'node' && selected.id === id);
+    disc.classList.toggle('off', !!selected && !litNodes.has(id));
+  }
+  for (const [id, wire] of wires) {
+    wire.classList.toggle('on', litEdges.has(id));
+    wire.classList.toggle('off', !!selected && !litEdges.has(id));
+  }
+  flowLight(litEdges);
+  renderPanel();
+}
+function pick(type, id) { select({ type, id }); openPanel(true); }
+
+function openPanel(open) {
+  if (panel.classList.contains('open') !== open) {
+    panel.classList.toggle('open', open);
+    panel.inert = !open;
+    if (!view.touched) glide(fitted());
+  }
+  $('toggle').setAttribute('aria-expanded', open);
+  $('toggle').replaceChildren(open ? '상세 닫기' : '상세 열기', h('kbd', {}, 'D'));
+  // 직접 옮겨 둔 시점은 지키되, 고른 노드가 패널에 가리면 그만큼만 민다.
+  const at = selected?.type === 'node' && box.get(selected.id);
+  if (!open || !view.touched || !at) return;
+  const over = view.x + (at.x + at.r) * view.k + 32 - (canvas.clientWidth - covered());
+  if (over > 0) glide({ ...view, x: view.x - over });
+}
+$('toggle').onclick = () => openPanel(!panel.classList.contains('open'));
+document.addEventListener('keydown', event => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.code === 'KeyD') openPanel(!panel.classList.contains('open')); // 한글 입력 상태에서도 듣도록 code로 본다
+  if (event.key === 'Escape') selected ? select(null) : openPanel(false);
+});
+
+const section = (title, rows) => rows.length ? [h('h3', {}, title), h('div', {}, rows)] : [];
+const row = (type, id, main, side, sub) => h('button', { class: 'row', onclick: () => pick(type, id) },
+  h('span', { class: 'main' }, h('span', {}, main), h('span', {}, side)), sub ? h('span', { class: 'sub' }, sub) : null);
+const line = text => h('div', { class: 'row' }, text);
+const nameOf = id => nodes.get(id).name;
+const fieldRows = message => message.fields.map(f => h('div', { class: 'row' },
+  h('span', { class: 'main' }, h('code', {}, f.name), h('span', {}, f.optional ? '생략 가능' : '')),
+  h('span', { class: 'sub' }, h('code', {}, f.type)), f.doc ? h('span', { class: 'sub' }, f.doc) : null));
+const heading = (kicker, title, lead) => [h('p', { class: 'kicker' }, kicker), h('h2', {}, title), h('p', { class: 'lead' }, lead)];
+
+const details = {
+  node(id) {
+    const node = nodes.get(id);
+    return [...heading(node.kindLabel, node.name, node.summary),
+      ...section('받는 메시지', graph.edges.filter(e => e.target === id).map(e => row('edge', e.id, h('code', {}, e.message), nameOf(e.source), e.when))),
+      ...section('보내는 메시지', graph.edges.filter(e => e.source === id).map(e => row('edge', e.id, h('code', {}, e.message), nameOf(e.target), e.when))),
+      ...section('남겨 두는 상태', node.state.map(line)),
+      ...section('규칙', node.rules.map(line))];
+  },
+  edge(id) {
+    const edge = edges.get(id), message = messages.get(edge.message);
+    return [...heading(edge.kindLabel, edge.label, edge.when),
+      ...section('연결', [row('node', edge.source, nameOf(edge.source), '출발'), row('node', edge.target, nameOf(edge.target), '도착')]),
+      ...section('메시지', [row('message', message.name, h('code', {}, message.name), '', message.doc)]),
+      ...section('필드', fieldRows(message)),
+      ...section('비고', edge.note ? [line(edge.note)] : [])];
+  },
+  message(id) {
+    const message = messages.get(id);
+    return [...heading('메시지', message.name, message.doc),
+      ...section('필드', fieldRows(message)),
+      ...section('쓰이는 곳', graph.edges.filter(e => e.message === id).map(e => row('edge', e.id, `${nameOf(e.source)} → ${nameOf(e.target)}`, e.label)))];
+  },
+};
+const overview = () => [
+  ...section(`노드 ${nodes.size}`, graph.nodes.map(n => row('node', n.id, n.name, n.kindLabel))),
+  ...section(`에지 ${edges.size}`, graph.edges.map(e => row('edge', e.id, `${nameOf(e.source)} → ${nameOf(e.target)}`, e.label))),
+  ...section(`메시지 ${messages.size}`, graph.messages.map(m => row('message', m.name, h('code', {}, m.name), '', m.doc)))];
+
+function renderPanel() {
+  const hadFocus = panel.contains(document.activeElement);
+  panel.replaceChildren(...(selected
+    ? [h('button', { class: 'back', onclick: () => select(null) }, '← 전체 목록'), ...details[selected.type](selected.id)]
+    : overview()));
+  panel.scrollTop = 0;
+  if (hadFocus) panel.querySelector('button').focus();
+}
+
+/* ---------- 시작 ---------- */
+$('title').textContent = graph.title;
+for (const [kind, label] of new Map(graph.edges.map(e => [e.kind, e.kindLabel]))) {
+  $('legend').append(h('span', { 'data-kind': kind }, h('svg', { width: 31, height: 6 }, h('line', { x1: 0, y1: 3, x2: 31, y2: 3 })), label));
+}
+placeNodes();
+draw();
+setView(fitted());
+openPanel(false);
+panel.inert = true;
+select(null);
+
+// 켜질 때 코어에서 바깥으로 불이 들어온다.
+if (!still.matches) {
+  const core = cells.get(graph.nodes.find(n => n.kind === 'AGENT')?.id) ?? { col: 0, lane: 0 };
+  const distance = id => Math.abs(cells.get(id).col - core.col) + Math.abs(cells.get(id).lane - core.lane);
+  const appear = (el, step) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, delay: step * 110, fill: 'backwards' });
+  for (const [id, disc] of discs) appear(disc, distance(id));
+  for (const [id, wire] of wires) appear(wire, Math.max(distance(edges.get(id).source), distance(edges.get(id).target)));
+}
+</script>
+</body>
+</html>
